@@ -1123,8 +1123,11 @@ export default class MixpanelMain {
       return;
     }
     const properties = { [groupKey]: groupID };
-    await this.registerSuperProperties(token, properties);
+    // The profile update starts before the super property write is awaited, so it captures the
+    // current user and company before anything else runs
+    const registration = this.registerSuperProperties(token, properties);
     await this.set(token, properties);
+    await registration;
   }
 
   _logSingleGroupOnly(token, operation, groupKey) {

@@ -3,6 +3,7 @@ import { MixpanelCore } from "./mixpanel-core";
 import { MixpanelType } from "./mixpanel-constants";
 import { MixpanelConfig } from "./mixpanel-config";
 import { MixpanelPersistent } from "./mixpanel-persistent";
+import { randomUUID } from "./mixpanel-random";
 import { MixpanelLogger } from "mixpanel-react-native/javascript/mixpanel-logger";
 import packageJson from "mixpanel-react-native/package.json";
 
@@ -126,6 +127,10 @@ export default class MixpanelMain {
       time: Date.now(),
       ...this.getMetaData(),
       ...superProperties,
+      // Lets Mixpanel drop an event that is sent twice, e.g. when a request
+      // reached the server but its response was lost and the batch was
+      // retried. A caller-provided $insert_id wins.
+      $insert_id: await randomUUID(),
       ...properties,
       ...identityProps,
       ...(eventElapsedTime !== null && {
@@ -180,7 +185,7 @@ export default class MixpanelMain {
   }
 
   flush(token) {
-    this.core.flush(token);
+    return this.core.flush(token);
   }
 
   async optOutTracking(token) {

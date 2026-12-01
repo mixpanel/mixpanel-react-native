@@ -72,11 +72,20 @@ describe("MixpanelQueueManager", () => {
     });
   });
 
-  it("initializes the Mixpanel queue for events", async () => {
+  it("initializes the events, user and groups queues", async () => {
     await MixpanelCore().initialize(token);
+    expect(MixpanelQueueManager.initialize).toHaveBeenCalledTimes(3);
     expect(MixpanelQueueManager.initialize).toHaveBeenCalledWith(
       token,
-      expect.any(String)
+      MixpanelType.EVENTS
+    );
+    expect(MixpanelQueueManager.initialize).toHaveBeenCalledWith(
+      token,
+      MixpanelType.USER
+    );
+    expect(MixpanelQueueManager.initialize).toHaveBeenCalledWith(
+      token,
+      MixpanelType.GROUPS
     );
   });
 
@@ -108,9 +117,8 @@ describe("MixpanelQueueManager", () => {
 
   it("flushes the queue", async () => {
     MixpanelPersistent.getInstance().getOptedOut.mockReturnValueOnce(false);
-    MixpanelQueueManager.getQueue.mockImplementation((token, type) => {
-      return [data];
-    });
+    // The queue is empty again once the batch has been sent
+    MixpanelQueueManager.getQueue.mockReturnValueOnce([data]);
     await MixpanelCore().flush(token);
     expect(MixpanelNetwork.sendRequest).toHaveBeenCalled();
   });
@@ -131,5 +139,98 @@ describe("MixpanelQueueManager", () => {
     });
     await MixpanelCore().flush(token);
     expect(MixpanelNetwork.sendRequest).toHaveBeenCalledTimes(0);
+  });
+});
+
+describe("MixpanelCore - sending the queue", () => {
+  const token = "test-token";
+  const type = MixpanelType.EVENTS;
+  let records;
+
+  // Backs the mocked queue manager with an array, so a successful send
+  // removes the batch from the queue as the real one does.
+  const useQueue = (count) => {
+    records = Array.from({ length: count }, (_, i) => ({ event: `event${i}` }));
+    MixpanelQueueManager.getQueue.mockImplementation((_token, queueType) =>
+      queueType === type ? [...records] : []
+    );
+    MixpanelQueueManager.spliceQueue.mockImplementation(
+      async (_token, _type, start, deleteCount) => {
+        records.splice(start, deleteCount);
+      }
+    );
+  };
+
+  const batchesSent = () =>
+    MixpanelNetwork.sendRequest.mock.calls.map(([request]) => request.data);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    MixpanelNetwork.sendRequest.mockReset();
+    MixpanelQueueManager.getQueue.mockReset();
+    MixpanelQueueManager.spliceQueue.mockReset();
+    MixpanelPersistent.getInstance().getOptedOut.mockReturnValue(false);
+  });
+
+  it("sends the queue in batches until it is empty", async () => {
+    useQueue(120);
+
+    await MixpanelCore().flush(token);
+
+    expect(batchesSent().map((batch) => batch.length)).toEqual([50, 50, 20]);
+    expect(records).toEqual([]);
+  });
+
+  it("does not send a queue again while it is still being sent", async () => {
+    useQueue(1);
+    let finishSend;
+    MixpanelNetwork.sendRequest.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishSend = resolve;
+      })
+    );
+    const core = MixpanelCore();
+
+    const first = core.flush(token);
+    const second = core.flush(token);
+    expect(MixpanelNetwork.sendRequest).toHaveBeenCalledTimes(1);
+
+    finishSend();
+    await Promise.all([first, second]);
+
+    expect(MixpanelNetwork.sendRequest).toHaveBeenCalledTimes(1);
+    expect(MixpanelQueueManager.spliceQueue).toHaveBeenCalledTimes(1);
+    expect(records).toEqual([]);
+  });
+
+  it("keeps the queue after a failed send and sends it on the next flush", async () => {
+    useQueue(2);
+    MixpanelNetwork.sendRequest.mockRejectedValueOnce(
+      Object.assign(new Error("HTTP error! status: 503"), { code: 503 })
+    );
+    const core = MixpanelCore();
+
+    await core.flush(token);
+    expect(MixpanelQueueManager.spliceQueue).not.toHaveBeenCalled();
+    expect(records).toHaveLength(2);
+
+    await core.flush(token);
+    expect(batchesSent()).toHaveLength(2);
+    expect(batchesSent()[1]).toHaveLength(2);
+    expect(records).toEqual([]);
+  });
+
+  it("drops the first record of a batch rejected with 400 and sends the rest", async () => {
+    useQueue(3);
+    MixpanelNetwork.sendRequest.mockRejectedValueOnce(
+      Object.assign(new Error("HTTP error! status: 400"), { code: 400 })
+    );
+
+    await MixpanelCore().flush(token);
+
+    expect(MixpanelQueueManager.spliceQueue).toHaveBeenNthCalledWith(1, token, type, 0, 1);
+    expect(batchesSent()[1]).toEqual([{ event: "event1" }, { event: "event2" }]);
+    expect(MixpanelQueueManager.spliceQueue).toHaveBeenNthCalledWith(2, token, type, 0, 2);
+    expect(records).toEqual([]);
   });
 });

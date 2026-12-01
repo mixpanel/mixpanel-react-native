@@ -35,6 +35,28 @@ describe("MixpanelQueueManager", () => {
     expect(MixpanelQueueManager.getQueue(token, eventsType)).toEqual([]);
   });
 
+  it("keeps records enqueued while the stored queue was loading", async () => {
+    let finishLoad;
+    mixpanelPersistent.loadQueue.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishLoad = resolve;
+      })
+    );
+
+    const initializing = MixpanelQueueManager.initialize(token, eventsType);
+    await MixpanelQueueManager.enqueue(token, eventsType, { data: "pending" });
+    finishLoad([{ data: "stored" }]);
+    await initializing;
+
+    const queue = [{ data: "stored" }, { data: "pending" }];
+    expect(MixpanelQueueManager.getQueue(token, eventsType)).toEqual(queue);
+    expect(mixpanelPersistent.saveQueue).toHaveBeenLastCalledWith(
+      token,
+      eventsType,
+      queue
+    );
+  });
+
   it("enqueue adds data to the queue and updates storage", async () => {
     const data = { test: "data" };
 
@@ -157,13 +179,13 @@ describe("MixpanelQueueManager - extended", () => {
       expect(mixpanelPersistent.saveQueue).not.toHaveBeenCalled();
     });
 
-    it("should preserve user queue data integrity during identity updates", async () => {
-      // Add multiple items to user queue with different profile operations
+    it("should give anonymous records the new identity and preserve their data", async () => {
+      // Add multiple anonymous items (no $user_id) to the user queue with different profile operations
       const queueItems = [
-        { $set: { name: "John" }, $distinct_id: "old-id", $device_id: "old-device", $user_id: "old-user" },
-        { $set_once: { created: "2024-01-01" }, $distinct_id: "old-id", $device_id: "old-device", $user_id: "old-user" },
-        { $add: { points: 10 }, $distinct_id: "old-id", $device_id: "old-device", $user_id: "old-user" },
-        { $union: { tags: ["premium"] }, $distinct_id: "old-id", $device_id: "old-device", $user_id: "old-user" }
+        { $set: { name: "John" }, $distinct_id: "$device:old-device", $device_id: "old-device" },
+        { $set_once: { created: "2024-01-01" }, $distinct_id: "$device:old-device", $device_id: "old-device" },
+        { $add: { points: 10 }, $distinct_id: "$device:old-device", $device_id: "old-device" },
+        { $union: { tags: ["premium"] }, $distinct_id: "$device:old-device", $device_id: "old-device" }
       ];
 
       for (const item of queueItems) {
@@ -211,6 +233,64 @@ describe("MixpanelQueueManager - extended", () => {
         MixpanelType.USER,
         expect.any(Array)
       );
+    });
+
+    it("keeps records that already belong to a user when another user identifies", async () => {
+      const userARecord = {
+        $set: { gender: "female" },
+        $distinct_id: "user-A",
+        $device_id: "device-1",
+        $user_id: "user-A",
+      };
+      const anonymousRecord = {
+        $set: { plan: "free" },
+        $distinct_id: "$device:device-2",
+        $device_id: "device-2",
+      };
+      await MixpanelQueueManager.enqueue(token, userType, userARecord);
+      await MixpanelQueueManager.enqueue(token, userType, anonymousRecord);
+
+      // User A logged out (reset) and user B logs in on the same device
+      mixpanelPersistent.getDistinctId.mockReturnValue("user-B");
+      mixpanelPersistent.getDeviceId.mockReturnValue("device-2");
+      mixpanelPersistent.getUserId.mockReturnValue("user-B");
+
+      const result = await MixpanelQueueManager.identifyUserQueue(token);
+
+      expect(result).toEqual([
+        userARecord,
+        {
+          $set: { plan: "free" },
+          $distinct_id: "user-B",
+          $device_id: "device-2",
+          $user_id: "user-B",
+        },
+      ]);
+      expect(mixpanelPersistent.saveQueue).toHaveBeenCalledWith(
+        token,
+        MixpanelType.USER,
+        result
+      );
+    });
+
+    it("does not rewrite or save a queue whose records all belong to a user", async () => {
+      const userARecord = {
+        $add: { logins: 1 },
+        $distinct_id: "user-A",
+        $device_id: "device-1",
+        $user_id: "user-A",
+      };
+      await MixpanelQueueManager.enqueue(token, userType, userARecord);
+
+      mixpanelPersistent.getDistinctId.mockReturnValue("user-B");
+      mixpanelPersistent.getDeviceId.mockReturnValue("device-1");
+      mixpanelPersistent.getUserId.mockReturnValue("user-B");
+
+      mixpanelPersistent.saveQueue.mockClear();
+      const result = await MixpanelQueueManager.identifyUserQueue(token);
+
+      expect(result).toEqual([userARecord]);
+      expect(mixpanelPersistent.saveQueue).not.toHaveBeenCalled();
     });
   });
 });

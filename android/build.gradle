@@ -12,7 +12,6 @@ apply plugin: 'com.android.library'
 
 android {
     compileSdkVersion 34
-    buildToolsVersion "34.0.0"
 
     def agpVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
 

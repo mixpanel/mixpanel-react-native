@@ -1,5 +1,12 @@
 # Changelog
 
+## [v4.1.1](https://github.com/mixpanel/mixpanel-react-native/tree/v4.1.1) (2026-12-10)
+
+### Fixes
+- stop pinning buildToolsVersion in the Android build ([#488](https://github.com/mixpanel/mixpanel-react-native/pull/488))
+
+[Full Changelog](https://github.com/mixpanel/mixpanel-react-native/compare/v4.1.0...v4.1.1)
+
 ## [v4.1.0](https://github.com/mixpanel/mixpanel-react-native/tree/v4.1.0) (2026-11-02)
 
 ### Features

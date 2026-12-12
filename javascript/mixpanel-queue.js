@@ -15,10 +15,16 @@ export const MixpanelQueueManager = (() => {
   const initialize = async (token, type) => {
     if (!_queues[token] || !_queues[token][type]) {
       const queue = await getPersistent().loadQueue(token, type);
+      // Records enqueued while the stored queue was loading go after the
+      // stored ones instead of replacing them.
+      const pending = (_queues[token] && _queues[token][type]) || [];
       _queues[token] = {
         ..._queues[token],
-        [type]: queue,
+        [type]: [...queue, ...pending],
       };
+      if (pending.length > 0) {
+        await updateQueueInStorage(token, type);
+      }
     }
   };
 
@@ -69,7 +75,11 @@ export const MixpanelQueueManager = (() => {
   };
 
   /**
-   * Ensures all USER queue records for the given token have the correct identity fields.
+   * Gives the USER queue records that were queued while anonymous the identity
+   * of the user who is now identified. A record that already carries a
+   * $user_id was queued by an identified user and keeps that identity, so a
+   * people update queued before reset() is never sent as the next user to
+   * identify on the device.
    * Returns the updated queue (may be unchanged).
    */
   const identifyUserQueue = async (token) => {
@@ -83,6 +93,7 @@ export const MixpanelQueueManager = (() => {
 
     let changed = false;
     const updatedQueue = userQueue.map(record => {
+      if (record.$user_id != null) return record;
       let updated = record;
       const updateDistinctId = distinctId != null && record.$distinct_id !== distinctId;
       const updateDeviceId = deviceId != null && record.$device_id !== deviceId;

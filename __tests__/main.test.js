@@ -16,6 +16,11 @@ jest.mock("mixpanel-react-native/javascript/mixpanel-network", () => ({
   },
 }));
 
+const mockRandomUUID = jest.fn().mockResolvedValue("mock-insert-id");
+jest.mock("mixpanel-react-native/javascript/mixpanel-random", () => ({
+  randomUUID: (...args) => mockRandomUUID(...args),
+}));
+
 jest.mock("mixpanel-react-native/javascript/mixpanel-persistent", () => {
   return {
     MixpanelPersistent: {
@@ -294,10 +299,37 @@ describe("MixpanelMain", () => {
           prop2: "value2",
           $device_id: "device-id-mock",
           $user_id: "user-id-mock",
+          $insert_id: "mock-insert-id",
           distinct_id: "distinct-id-mock",
           superProp1: "value1", // include super properties
           superProp2: "value2",
         }),
+      })
+    );
+  });
+
+  it("should add an $insert_id to each tracked event", async () => {
+    mockRandomUUID
+      .mockResolvedValueOnce("insert-id-1")
+      .mockResolvedValueOnce("insert-id-2");
+
+    await mixpanelMain.track(token, "First Event");
+    await mixpanelMain.track(token, "Second Event");
+
+    const insertIds = mixpanelMain.core.addToMixpanelQueue.mock.calls.map(
+      ([, , eventData]) => eventData.properties.$insert_id
+    );
+    expect(insertIds).toEqual(["insert-id-1", "insert-id-2"]);
+  });
+
+  it("should keep a caller-provided $insert_id", async () => {
+    await mixpanelMain.track(token, "Test Event", { $insert_id: "caller-id" });
+
+    expect(mixpanelMain.core.addToMixpanelQueue).toHaveBeenCalledWith(
+      token,
+      MixpanelType.EVENTS,
+      expect.objectContaining({
+        properties: expect.objectContaining({ $insert_id: "caller-id" }),
       })
     );
   });

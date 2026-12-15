@@ -7,6 +7,7 @@ jest.mock("mixpanel-react-native/javascript/mixpanel-core", () => ({
     addToMixpanelQueue: jest.fn(),
     flush: jest.fn(),
     identifyUserQueue: jest.fn(),
+    clearUserQueue: jest.fn(),
   })),
 }));
 
@@ -34,6 +35,7 @@ jest.mock("mixpanel-react-native/javascript/mixpanel-persistent", () => {
           getDeviceId: jest.fn().mockReturnValue("device-id-mock"),
           getUserId: jest.fn().mockReturnValue("user-id-mock"),
           getOptedOut: jest.fn(),
+          hasOptedOutPreference: jest.fn().mockReturnValue(false),
           getQueue: jest.fn(),
           saveQueue: jest.fn(),
           loadQueue: jest.fn(),
@@ -202,6 +204,123 @@ describe("MixpanelMain", () => {
 
     await mixpanelMain.track(token, eventName, eventProperties);
     expect(mixpanelMain.core.addToMixpanelQueue).toHaveBeenCalled();
+  });
+
+  it("starts the flush timer in initialize, after stored state has loaded", async () => {
+    expect(mixpanelMain.core.startProcessingQueue).not.toHaveBeenCalled();
+    await mixpanelMain.initialize(token);
+    expect(mixpanelMain.core.startProcessingQueue).toHaveBeenCalledWith(token);
+  });
+
+  describe("initialize with a stored opt-in/opt-out choice", () => {
+    it("keeps a stored opt-out when optOutTrackingDefault is false", async () => {
+      const persistent = mixpanelMain.mixpanelPersistent;
+      persistent.hasOptedOutPreference.mockReturnValue(true);
+      persistent.getOptedOut.mockReturnValue(true);
+
+      await mixpanelMain.initialize(token, false, false, {});
+
+      expect(persistent.updateOptedOut).not.toHaveBeenCalled();
+      expect(persistent.persistOptedOut).not.toHaveBeenCalled();
+
+      await mixpanelMain.track(token, "Test Event", {});
+      expect(mixpanelMain.core.addToMixpanelQueue).not.toHaveBeenCalled();
+    });
+
+    it("keeps a stored opt-in when optOutTrackingDefault is true", async () => {
+      const persistent = mixpanelMain.mixpanelPersistent;
+      persistent.hasOptedOutPreference.mockReturnValue(true);
+      persistent.getOptedOut.mockReturnValue(false);
+
+      await mixpanelMain.initialize(token, false, true, {});
+
+      expect(persistent.updateOptedOut).not.toHaveBeenCalled();
+      expect(persistent.reset).not.toHaveBeenCalled();
+      expect(mixpanelMain.core.clearUserQueue).not.toHaveBeenCalled();
+    });
+
+    it("applies optOutTrackingDefault=false in memory only when nothing is stored", async () => {
+      const persistent = mixpanelMain.mixpanelPersistent;
+      persistent.hasOptedOutPreference.mockReturnValue(false);
+
+      await mixpanelMain.initialize(token, false, false, {});
+
+      expect(persistent.updateOptedOut).toHaveBeenCalledWith(token, false);
+      expect(persistent.persistOptedOut).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("initialize server URL handling", () => {
+    it("applies serverURL and super properties when starting opted out", async () => {
+      const persistent = mixpanelMain.mixpanelPersistent;
+      persistent.hasOptedOutPreference.mockReturnValue(false);
+
+      await mixpanelMain.initialize(
+        token,
+        false,
+        true,
+        { superProp3: "value3" },
+        "https://api-eu.mixpanel.com"
+      );
+
+      expect(MixpanelConfig.getInstance().setServerURL).toHaveBeenCalledWith(
+        token,
+        "https://api-eu.mixpanel.com"
+      );
+      expect(persistent.updateOptedOut).toHaveBeenCalledWith(token, true);
+      expect(persistent.updateSuperProperties).toHaveBeenCalledWith(
+        token,
+        expect.objectContaining({ superProp3: "value3" })
+      );
+    });
+
+    it("applies serverURL before opting out", async () => {
+      const calls = [];
+      MixpanelConfig.getInstance().setServerURL.mockImplementation(() =>
+        calls.push("setServerURL")
+      );
+      mixpanelMain.mixpanelPersistent.updateOptedOut.mockImplementation(() =>
+        calls.push("updateOptedOut")
+      );
+
+      await mixpanelMain.initialize(
+        token,
+        false,
+        true,
+        {},
+        "https://api-eu.mixpanel.com"
+      );
+
+      expect(calls[0]).toBe("setServerURL");
+      MixpanelConfig.getInstance().setServerURL.mockReset();
+      mixpanelMain.mixpanelPersistent.updateOptedOut.mockReset();
+    });
+
+    it("does not change the server URL when none is passed", async () => {
+      await mixpanelMain.initialize(token, false, false, {});
+      expect(MixpanelConfig.getInstance().setServerURL).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("reset", () => {
+    it("clears queued profile updates on reset", async () => {
+      await mixpanelMain.reset(token);
+      expect(mixpanelMain.core.clearUserQueue).toHaveBeenCalledWith(token);
+      expect(mixpanelMain.mixpanelPersistent.reset).toHaveBeenCalledWith(token);
+    });
+
+    it("clears queued profile updates on opt-out", async () => {
+      await mixpanelMain.optOutTracking(token);
+      expect(mixpanelMain.core.clearUserQueue).toHaveBeenCalledWith(token);
+      expect(mixpanelMain.mixpanelPersistent.reset).toHaveBeenCalledWith(token);
+    });
+
+    it("hasOptedOutTracking reflects the stored state", () => {
+      mixpanelMain.mixpanelPersistent.getOptedOut.mockReturnValue(true);
+      expect(mixpanelMain.hasOptedOutTracking(token)).toBe(true);
+      mixpanelMain.mixpanelPersistent.getOptedOut.mockReturnValue(false);
+      expect(mixpanelMain.hasOptedOutTracking(token)).toBe(false);
+    });
   });
 
   it("register super properties should update properties", async () => {

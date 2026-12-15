@@ -63,3 +63,50 @@ describe("MixpanelPersistent - device ID", () => {
     expect(mixpanelPersistent.getDeviceId(token)).toBe(existingDeviceId);
   });
 });
+
+describe("MixpanelPersistent - opt-out preference", () => {
+  const token = "test-token";
+  const optOutKey = `MIXPANEL_${token}_OPT_OUT`;
+
+  beforeEach(() => {
+    jest.resetModules();
+    jest.clearAllMocks();
+  });
+
+  const loadWithStoredValue = async (storedValue) => {
+    jest.doMock("mixpanel-react-native/javascript/mixpanel-storage", () => ({
+      AsyncStorageAdapter: jest.fn().mockImplementation(() => ({
+        getItem: jest
+          .fn()
+          .mockImplementation((key) =>
+            Promise.resolve(key === optOutKey ? storedValue : null)
+          ),
+        setItem: jest.fn().mockResolvedValue(undefined),
+        removeItem: jest.fn().mockResolvedValue(undefined),
+      })),
+    }));
+    const { MixpanelPersistent } = require("mixpanel-react-native/javascript/mixpanel-persistent");
+    MixpanelPersistent.instance = null;
+    const mixpanelPersistent = MixpanelPersistent.getInstance(null, token);
+    await mixpanelPersistent.loadOptOut(token);
+    return mixpanelPersistent;
+  };
+
+  it("reports no preference when nothing has been stored", async () => {
+    const persistent = await loadWithStoredValue(null);
+    expect(persistent.hasOptedOutPreference(token)).toBe(false);
+    expect(persistent.getOptedOut(token)).toBe(false);
+  });
+
+  it("reports a stored opt-out", async () => {
+    const persistent = await loadWithStoredValue("true");
+    expect(persistent.hasOptedOutPreference(token)).toBe(true);
+    expect(persistent.getOptedOut(token)).toBe(true);
+  });
+
+  it("reports a stored opt-in", async () => {
+    const persistent = await loadWithStoredValue("false");
+    expect(persistent.hasOptedOutPreference(token)).toBe(true);
+    expect(persistent.getOptedOut(token)).toBe(false);
+  });
+});

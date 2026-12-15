@@ -33,6 +33,7 @@ const PARAMS = {
 };
 
 const DEFAULT_OPT_OUT = false;
+const DEFAULT_SERVER_URL = "https://api.mixpanel.com";
 
 /**
  * The primary class for integrating Mixpanel with your app.
@@ -189,7 +190,7 @@ export class Mixpanel {
   async init(
     optOutTrackingDefault = DEFAULT_OPT_OUT,
     superProperties = {},
-    serverURL = "https://api.mixpanel.com",
+    serverURL,
     useGzipCompression = false,
     featureFlagsOptions = {},
     autocaptureOptions = null
@@ -214,7 +215,11 @@ export class Mixpanel {
       this.trackAutomaticEvents,
       optOutTrackingDefault,
       {...Helper.getMetaData(), ...superProperties},
-      serverURL,
+      // In JavaScript mode, leave the URL unset when none is passed so an
+      // earlier setServerURL() call is kept.
+      this.mixpanelImpl === MixpanelReactNative
+        ? serverURL || DEFAULT_SERVER_URL
+        : serverURL,
       useGzipCompression,
       featureFlagsOptions,
       resolvedAutocaptureOptions

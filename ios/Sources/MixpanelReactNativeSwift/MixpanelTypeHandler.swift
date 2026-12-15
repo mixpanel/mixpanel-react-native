@@ -78,7 +78,8 @@
             mpProperties[key] = mixpanelTypeValue(value)
         }
         if (includeLibInfo) {
-            return mpProperties.merging(AutomaticProperties.peopleProperties) { (_, new) in new }
+            // Values passed by the caller take precedence over library metadata
+            return mpProperties.merging(AutomaticProperties.peopleProperties) { (current, _) in current }
         }
         return mpProperties
     }

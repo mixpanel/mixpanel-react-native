@@ -3,6 +3,19 @@ import { MixpanelType } from "./mixpanel-constants";
 
 export const MixpanelQueueManager = (() => {
   let _queues = {};
+  // Incremented whenever a queue is cleared, so a request that started before
+  // the clear can tell that the queue it read from is gone.
+  let _generations = {};
+
+  const bumpGeneration = (token, type) => {
+    _generations[token] = {
+      ..._generations[token],
+      [type]: getQueueGeneration(token, type) + 1,
+    };
+  };
+
+  const getQueueGeneration = (token, type) =>
+    (_generations[token] && _generations[token][type]) || 0;
   let mixpanelPersistent;
 
   const getPersistent = () => {
@@ -65,11 +78,26 @@ export const MixpanelQueueManager = (() => {
       return;
     }
     _queues[token][type] = [];
+    bumpGeneration(token, type);
     await updateQueueInStorage(token, type);
   };
 
   /**
-   * Ensures all USER queue records for the given token have the correct identity fields.
+   * Removes all queued USER records for the token, in memory and in storage.
+   */
+  const clearUserQueue = async (token) => {
+    _queues[token] = {
+      ..._queues[token],
+      [MixpanelType.USER]: [],
+    };
+    bumpGeneration(token, MixpanelType.USER);
+    await getPersistent().saveQueue(token, MixpanelType.USER, []);
+  };
+
+  /**
+   * Attaches USER queue records that were queued anonymously on this device to
+   * the current identity. Records already stamped with a user id are left as
+   * they are, so they are only ever sent for the user they were created for.
    * Returns the updated queue (may be unchanged).
    */
   const identifyUserQueue = async (token) => {
@@ -83,6 +111,12 @@ export const MixpanelQueueManager = (() => {
 
     let changed = false;
     const updatedQueue = userQueue.map(record => {
+      const queuedAnonymously =
+        record.$user_id == null &&
+        (record.$device_id == null || record.$device_id === deviceId);
+      if (!queuedAnonymously) {
+        return record;
+      }
       let updated = record;
       const updateDistinctId = distinctId != null && record.$distinct_id !== distinctId;
       const updateDeviceId = deviceId != null && record.$device_id !== deviceId;
@@ -111,6 +145,8 @@ export const MixpanelQueueManager = (() => {
     getQueue,
     spliceQueue,
     clearQueue,
+    clearUserQueue,
     identifyUserQueue,
+    getQueueGeneration,
   };
 })();

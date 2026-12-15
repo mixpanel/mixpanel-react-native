@@ -7,6 +7,7 @@ jest.mock("mixpanel-react-native/javascript/mixpanel-queue", () => ({
     getQueue: jest.fn(),
     spliceQueue: jest.fn(),
     clearQueue: jest.fn(),
+    getQueueGeneration: jest.fn().mockReturnValue(0),
   },
 }));
 
@@ -131,5 +132,57 @@ describe("MixpanelQueueManager", () => {
     });
     await MixpanelCore().flush(token);
     expect(MixpanelNetwork.sendRequest).toHaveBeenCalledTimes(0);
+  });
+
+  // Stops batches still running from earlier tests, then clears call counts.
+  const settle = async () => {
+    MixpanelQueueManager.getQueue.mockReturnValue([]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    jest.clearAllMocks();
+  };
+
+  it("does not remove items when the queue was cleared during the request", async () => {
+    await settle();
+    let generation = 0;
+    MixpanelQueueManager.getQueueGeneration.mockImplementation(() => generation);
+    MixpanelQueueManager.getQueue.mockReturnValueOnce([data]).mockReturnValue([]);
+    MixpanelNetwork.sendRequest.mockImplementationOnce(async () => {
+      generation += 1; // reset() runs while the request is in flight
+    });
+    await MixpanelCore().flush(token);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(MixpanelNetwork.sendRequest).toHaveBeenCalledTimes(1);
+    expect(MixpanelQueueManager.spliceQueue).not.toHaveBeenCalled();
+    MixpanelQueueManager.getQueueGeneration.mockReturnValue(0);
+  });
+
+  it("removes sent items when the queue was not cleared", async () => {
+    await settle();
+    MixpanelQueueManager.getQueue.mockReturnValueOnce([data]).mockReturnValue([]);
+    MixpanelNetwork.sendRequest.mockResolvedValueOnce();
+    await MixpanelCore().flush(token);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(MixpanelQueueManager.spliceQueue).toHaveBeenCalledWith(
+      token,
+      type,
+      0,
+      1
+    );
+  });
+
+  it("skips a scheduled flush when tracking was turned off before it runs", async () => {
+    await settle();
+    jest.useFakeTimers();
+    try {
+      MixpanelQueueManager.getQueue.mockReturnValue([data]);
+      const core = MixpanelCore();
+      core.startProcessingQueue(token);
+      MixpanelPersistent.getInstance().getOptedOut.mockReturnValue(true);
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(MixpanelNetwork.sendRequest).not.toHaveBeenCalled();
+    } finally {
+      MixpanelPersistent.getInstance().getOptedOut.mockReturnValue(false);
+      jest.useRealTimers();
+    }
   });
 });

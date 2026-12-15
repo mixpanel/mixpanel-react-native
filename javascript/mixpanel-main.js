@@ -12,7 +12,6 @@ export default class MixpanelMain {
     this.config = MixpanelConfig.getInstance();
     this.core = MixpanelCore(storage);
     this.core.initialize(token);
-    this.core.startProcessingQueue(token);
     this.mixpanelPersistent = MixpanelPersistent.getInstance(storage, token);
   }
 
@@ -21,7 +20,7 @@ export default class MixpanelMain {
     trackAutomaticEvents = false,
     optOutTrackingDefault = false,
     superProperties = null,
-    serverURL = "https://api.mixpanel.com",
+    serverURL = null,
     useGzipCompression = false,
     featureFlagsOptions = {}
   ) {
@@ -33,17 +32,31 @@ export default class MixpanelMain {
     this.featureFlagsContext = featureFlagsOptions.context || {};
 
     await this.mixpanelPersistent.initializationCompletePromise(token);
-    if (optOutTrackingDefault) {
-      await this.optOutTracking(token);
-      return;
-    } else {
-      await this._setOptedOutTrackingFlag(token, false);
+
+    // Apply the server URL first so that every later request for this token,
+    // on every init path, goes to the configured host. When no URL is passed
+    // to init(), keep any value already set with setServerURL().
+    if (serverURL) {
+      this.setServerURL(token, serverURL);
     }
 
-    this.setServerURL(token, serverURL);
+    // optOutTrackingDefault only applies when no opt-in/opt-out choice has been
+    // stored for this token. A stored choice is always kept.
+    if (!this.mixpanelPersistent.hasOptedOutPreference(token)) {
+      if (optOutTrackingDefault) {
+        await this.optOutTracking(token);
+      } else {
+        this.mixpanelPersistent.updateOptedOut(token, false);
+      }
+    }
+
+    // Registered on every path. While opted out they are stored but not sent.
     await this.registerSuperProperties(token, {
       ...superProperties,
     });
+
+    // Start the flush timer only once the stored opt-in/opt-out state is known.
+    this.core.startProcessingQueue(token);
 
     // Initialize feature flags if enabled
     if (this.featureFlagsEnabled) {
@@ -79,6 +92,9 @@ export default class MixpanelMain {
   }
 
   async reset(token) {
+    // Profile updates still queued belong to the identity being cleared, so
+    // they are dropped instead of being attached to whoever identifies next.
+    await this.core.clearUserQueue(token);
     await this.mixpanelPersistent.reset(token);
   }
 
@@ -186,12 +202,13 @@ export default class MixpanelMain {
   async optOutTracking(token) {
     await this._setOptedOutTrackingFlag(token, true);
     MixpanelLogger.log(token, "User has opted out of tracking");
-    await this.mixpanelPersistent.reset(token);
+    await this.reset(token);
   }
 
   async optInTracking(token) {
     await this._setOptedOutTrackingFlag(token, false);
     MixpanelLogger.log(token, "User has opted in to tracking");
+    this.core.startProcessingQueue(token);
     await this.track(token, "$opt_in");
   }
 
@@ -201,7 +218,7 @@ export default class MixpanelMain {
   }
 
   hasOptedOutTracking(token) {
-    return this.mixpanelPersistent.getOptOut(token);
+    return this.mixpanelPersistent.getOptedOut(token);
   }
 
   async identify(token, newDistinctId) {

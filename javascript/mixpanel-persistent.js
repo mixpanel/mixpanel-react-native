@@ -245,11 +245,18 @@ export class MixpanelPersistent {
     const optOutString = await this.storageAdapter.getItem(
       getOutedOutKey(token)
     );
-    this._optedOut[token] = optOutString === "true";
+    // Leave the value unset when nothing has been stored, so a stored
+    // "false" (opted in) can be told apart from no choice at all.
+    this._optedOut[token] =
+      optOutString == null ? undefined : optOutString === "true";
   }
 
   getOptedOut(token) {
     return this._optedOut[token] === true;
+  }
+
+  hasOptedOutPreference(token) {
+    return typeof this._optedOut[token] === "boolean";
   }
 
   updateOptedOut(token, optOut) {
@@ -257,7 +264,7 @@ export class MixpanelPersistent {
   }
 
   async persistOptedOut(token) {
-    if (this._optedOut[token] === null) {
+    if (this._optedOut[token] == null) {
       return;
     }
     await this.storageAdapter.setItem(

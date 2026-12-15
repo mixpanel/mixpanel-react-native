@@ -212,5 +212,19 @@ describe("MixpanelQueueManager - extended", () => {
       expect(MixpanelQueueManager.getQueue(token, userType)).toEqual([]);
       expect(mixpanelPersistent.saveQueue).toHaveBeenCalledWith(token, MixpanelType.USER, []);
     });
+
+    it("clearUserQueue starts a new queue generation", async () => {
+      const before = MixpanelQueueManager.getQueueGeneration(token, userType);
+      await MixpanelQueueManager.clearUserQueue(token);
+      expect(MixpanelQueueManager.getQueueGeneration(token, userType)).toBe(before + 1);
+    });
+
+    it("enqueue and splice keep the queue generation", async () => {
+      mixpanelPersistent.isIdentified.mockReturnValue(true);
+      const before = MixpanelQueueManager.getQueueGeneration(token, userType);
+      await MixpanelQueueManager.enqueue(token, userType, { $set: { a: 1 } });
+      await MixpanelQueueManager.spliceQueue(token, userType, 0, 1);
+      expect(MixpanelQueueManager.getQueueGeneration(token, userType)).toBe(before);
+    });
   });
 });

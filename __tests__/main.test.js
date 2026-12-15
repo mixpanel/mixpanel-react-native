@@ -206,6 +206,12 @@ describe("MixpanelMain", () => {
     expect(mixpanelMain.core.addToMixpanelQueue).toHaveBeenCalled();
   });
 
+  it("starts the flush timer in initialize, after stored state has loaded", async () => {
+    expect(mixpanelMain.core.startProcessingQueue).not.toHaveBeenCalled();
+    await mixpanelMain.initialize(token);
+    expect(mixpanelMain.core.startProcessingQueue).toHaveBeenCalledWith(token);
+  });
+
   describe("initialize with a stored opt-in/opt-out choice", () => {
     it("keeps a stored opt-out when optOutTrackingDefault is false", async () => {
       const persistent = mixpanelMain.mixpanelPersistent;

@@ -37,6 +37,12 @@ export const MixpanelCore = (storage) => {
 
     processQueueInterval = setInterval(async () => {
       clearInterval(processQueueInterval);
+      if (mixpanelPersistent.getOptedOut(token)) {
+        // Tracking was turned off after this cycle was scheduled. Stop here;
+        // optInTracking() starts a new cycle.
+        isProcessingQueue = false;
+        return;
+      }
       await processQueue(token, MixpanelType.EVENTS);
       await processQueue(token, MixpanelType.USER);
       await processQueue(token, MixpanelType.GROUPS);
@@ -103,6 +109,13 @@ export const MixpanelCore = (storage) => {
   const processQueue = async (token, type) => {
     MixpanelLogger.log(token, `Processing queue for endpoint: ${type}`);
     const processBatch = async () => {
+      if (mixpanelPersistent.getOptedOut(token)) {
+        MixpanelLogger.log(
+          token,
+          `User has opted out of tracking, do not send queued data.`
+        );
+        return;
+      }
       const queue = MixpanelQueueManager.getQueue(token, type);
       if (queue.length > 0) {
         MixpanelLogger.log(token, `[Flushing queue] endpoint: ${type}`);
@@ -112,6 +125,7 @@ export const MixpanelCore = (storage) => {
         );
         const batchSize = config.getFlushBatchSize(token);
         const batch = queue.slice(0, batchSize);
+        const generation = MixpanelQueueManager.getQueueGeneration(token, type);
         try {
           await MixpanelNetwork.sendRequest({
             token,
@@ -121,6 +135,13 @@ export const MixpanelCore = (storage) => {
             useIPAddressForGeoLocation:
               config.getUseIpAddressForGeolocation(token),
           });
+          if (
+            MixpanelQueueManager.getQueueGeneration(token, type) !== generation
+          ) {
+            // The queue was cleared while this batch was in flight. Its
+            // current contents were not part of this request.
+            return;
+          }
           await MixpanelQueueManager.spliceQueue(token, type, 0, batch.length);
           // Process the next batch if there are more events in the queue
           const queue = MixpanelQueueManager.getQueue(token, type);
@@ -128,7 +149,7 @@ export const MixpanelCore = (storage) => {
             setTimeout(processBatch, 0);
           }
         } catch (error) {
-          handleBatchError(token, error, type, processBatch);
+          handleBatchError(token, error, type, processBatch, generation);
         }
       }
     };
@@ -136,8 +157,13 @@ export const MixpanelCore = (storage) => {
     processBatch();
   };
 
-  const handleBatchError = (token, error, type, callback) => {
+  const handleBatchError = (token, error, type, callback, generation) => {
     if (error.code === 400) {
+      if (
+        MixpanelQueueManager.getQueueGeneration(token, type) !== generation
+      ) {
+        return;
+      }
       MixpanelLogger.error(
         token,
         `Bad request received due to corrupted data within the batch. The corrupted data is now being removed from the queue...`

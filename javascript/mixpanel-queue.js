@@ -3,6 +3,19 @@ import { MixpanelType } from "./mixpanel-constants";
 
 export const MixpanelQueueManager = (() => {
   let _queues = {};
+  // Incremented whenever a queue is cleared, so a request that started before
+  // the clear can tell that the queue it read from is gone.
+  let _generations = {};
+
+  const bumpGeneration = (token, type) => {
+    _generations[token] = {
+      ..._generations[token],
+      [type]: getQueueGeneration(token, type) + 1,
+    };
+  };
+
+  const getQueueGeneration = (token, type) =>
+    (_generations[token] && _generations[token][type]) || 0;
   let mixpanelPersistent;
 
   const getPersistent = () => {
@@ -65,6 +78,7 @@ export const MixpanelQueueManager = (() => {
       return;
     }
     _queues[token][type] = [];
+    bumpGeneration(token, type);
     await updateQueueInStorage(token, type);
   };
 
@@ -76,6 +90,7 @@ export const MixpanelQueueManager = (() => {
       ..._queues[token],
       [MixpanelType.USER]: [],
     };
+    bumpGeneration(token, MixpanelType.USER);
     await getPersistent().saveQueue(token, MixpanelType.USER, []);
   };
 
@@ -132,5 +147,6 @@ export const MixpanelQueueManager = (() => {
     clearQueue,
     clearUserQueue,
     identifyUserQueue,
+    getQueueGeneration,
   };
 })();

@@ -12,7 +12,6 @@ export default class MixpanelMain {
     this.config = MixpanelConfig.getInstance();
     this.core = MixpanelCore(storage);
     this.core.initialize(token);
-    this.core.startProcessingQueue(token);
     this.mixpanelPersistent = MixpanelPersistent.getInstance(storage, token);
   }
 
@@ -55,6 +54,9 @@ export default class MixpanelMain {
     await this.registerSuperProperties(token, {
       ...superProperties,
     });
+
+    // Start the flush timer only once the stored opt-in/opt-out state is known.
+    this.core.startProcessingQueue(token);
 
     // Initialize feature flags if enabled
     if (this.featureFlagsEnabled) {

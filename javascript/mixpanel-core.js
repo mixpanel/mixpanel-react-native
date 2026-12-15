@@ -158,11 +158,16 @@ export const MixpanelCore = (storage) => {
     await MixpanelQueueManager.identifyUserQueue(token);
   };
 
+  const clearUserQueue = async (token) => {
+    await MixpanelQueueManager.clearUserQueue(token);
+  };
+
   return {
     initialize,
     startProcessingQueue,
     addToMixpanelQueue,
     flush,
     identifyUserQueue,
+    clearUserQueue,
   };
 };

@@ -1038,7 +1038,7 @@ export class People {
         add[key] = val;
       });
     } else {
-      by = by || 1;
+      by = by === undefined || by === null ? 1 : by;
       if (isNaN(parseFloat(by))) {
         throw new Error(
           `${PARAMS.PROPERTY_VALUE}${ERROR_MESSAGE.REQUIRED_DOUBLE}`
@@ -1092,7 +1092,6 @@ export class People {
     value = Array.isArray(value) ? value : [value];
 
     if (DevicePlatform.iOS === Helper.getDevicePlatform()) {
-      this.mixpanelImpl.union(this.token, {[name]: value});
       this.mixpanelImpl.union(this.token, {[name]: value});
     } else {
       this.mixpanelImpl.union(this.token, name, value);

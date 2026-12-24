@@ -383,6 +383,33 @@ test(`it calls MixpanelReactNative profile union`, async () => {
   });
 });
 
+test(`it sends a profile union once`, async () => {
+  const mixpanel = new Mixpanel("token", true);
+  mixpanel.init();
+  NativeModules.MixpanelReactNative.union.mockClear();
+  mixpanel.getPeople().union("a1", ["1", "2"]);
+  expect(NativeModules.MixpanelReactNative.union).toHaveBeenCalledTimes(1);
+  expect(NativeModules.MixpanelReactNative.union).toBeCalledWith("token", {
+    a1: ["1", "2"],
+  });
+});
+
+test(`it sends a profile increment of 0 as 0`, async () => {
+  const mixpanel = new Mixpanel("token", true);
+  mixpanel.init();
+  mixpanel.getPeople().increment("a", 0);
+  expect(NativeModules.MixpanelReactNative.increment).toHaveBeenLastCalledWith(
+    "token",
+    { a: 0 }
+  );
+  // Leaving the amount out still adds 1.
+  mixpanel.getPeople().increment("a");
+  expect(NativeModules.MixpanelReactNative.increment).toHaveBeenLastCalledWith(
+    "token",
+    { a: 1 }
+  );
+});
+
 test(`it calls MixpanelReactNative profile remove`, async () => {
   const mixpanel = new Mixpanel("token", true);
   mixpanel.init();

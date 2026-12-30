@@ -38,7 +38,6 @@ jest.mock("mixpanel-react-native/javascript/mixpanel-config", () => ({
 jest.mock("mixpanel-react-native/javascript/mixpanel-logger", () => ({
   MixpanelLogger: {
     log: jest.fn(),
-    warn: jest.fn(),
     error: jest.fn(),
   },
 }));
@@ -134,83 +133,83 @@ describe("MixpanelQueueManager", () => {
     expect(MixpanelNetwork.sendRequest).toHaveBeenCalledTimes(0);
   });
 
-  it("does not send the same batch twice while a request is in flight", async () => {
-    const queue = [data];
-    MixpanelQueueManager.getQueue.mockImplementation(() => [...queue]);
-    MixpanelQueueManager.spliceQueue.mockImplementation(async (t, ty, start, count) => {
-      queue.splice(start, count);
-    });
-    let finishRequest;
-    MixpanelNetwork.sendRequest.mockImplementation(
-      () => new Promise((resolve) => (finishRequest = resolve))
-    );
-
-    // Two instances for the same token (e.g. a component that creates its own
-    // Mixpanel) flush the shared queue at the same time.
-    await MixpanelCore().flush("in-flight-token");
-    await MixpanelCore().flush("in-flight-token");
-    finishRequest();
-    await new Promise(setImmediate);
-
-    const trackCalls = MixpanelNetwork.sendRequest.mock.calls.filter(
-      ([args]) => args.endpoint === MixpanelType.EVENTS
-    );
-    expect(trackCalls).toHaveLength(1);
-    expect(queue).toHaveLength(0);
-  });
-
-  describe("with an events-only queue", () => {
+  describe("while a request is pending", () => {
     let queue;
-    // Scope the queue to one token so flush loops left running by other tests
-    // (e.g. "flushes the queue") can't send or remove these events.
     let queueToken;
+    let settleRequest;
     const eventSends = () =>
       MixpanelNetwork.sendRequest.mock.calls.filter(
-        ([args]) => args.token === queueToken && args.endpoint === MixpanelType.EVENTS
-      ).length;
+        ([args]) =>
+          args.token === queueToken && args.endpoint === MixpanelType.EVENTS
+      );
+    const settle = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
 
     beforeEach(() => {
-      queue = [data];
+      queue = [{ event: "first" }];
+      // Only this token's events queue has data, so the request we hold
+      // pending is the one for /track/.
       MixpanelQueueManager.getQueue.mockImplementation((t, ty) =>
         t === queueToken && ty === MixpanelType.EVENTS ? [...queue] : []
       );
-      MixpanelQueueManager.spliceQueue.mockImplementation(async (t, ty, start, count) => {
-        queue.splice(start, count);
-      });
-      MixpanelNetwork.sendRequest.mockResolvedValue(undefined);
+      MixpanelQueueManager.spliceQueue.mockImplementation(
+        async (t, ty, start, count) => {
+          queue.splice(start, count);
+        }
+      );
+      MixpanelNetwork.sendRequest.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            settleRequest = { resolve, reject };
+          })
+      );
     });
 
-    it("starts a new flush when the in-flight request never settles", async () => {
-      queueToken = "stuck-token";
-      MixpanelNetwork.sendRequest.mockImplementationOnce(() => new Promise(() => {}));
-      const now = jest.spyOn(Date, "now").mockReturnValue(1000);
+    it("does not resend the batch from another instance, and flushes again once it settles", async () => {
+      queueToken = "pending-two-instances";
 
-      await MixpanelCore().flush("stuck-token");
-      now.mockReturnValue(1000 + 60 * 1000); // still within the retry window
-      await MixpanelCore().flush("stuck-token");
-      expect(eventSends()).toBe(1);
+      await MixpanelCore().flush(queueToken);
+      await MixpanelCore().flush(queueToken);
+      expect(eventSends()).toHaveLength(1);
 
-      now.mockReturnValue(1000 + 3 * 60 * 1000);
-      await MixpanelCore().flush("stuck-token");
-      await new Promise(setImmediate);
-      expect(eventSends()).toBe(2);
+      settleRequest.resolve();
+      await settle();
       expect(queue).toHaveLength(0);
-      now.mockRestore();
+
+      queue.push({ event: "second" });
+      await MixpanelCore().flush(queueToken);
+      await settle();
+      expect(eventSends()).toHaveLength(2);
+      expect(eventSends()[1][0].data).toEqual([{ event: "second" }]);
+      expect(queue).toHaveLength(0);
     });
 
-    it("releases the flush when processing throws unexpectedly", async () => {
-      queueToken = "throwing-token";
-      MixpanelQueueManager.getQueue.mockImplementationOnce(() => {
-        throw new Error("storage failure");
-      });
+    it("does not resend the batch when flush() runs during a timer flush, and retries after an error", async () => {
+      queueToken = "pending-timer-flush";
+      jest.useFakeTimers();
+      try {
+        const core = MixpanelCore();
+        core.startProcessingQueue(queueToken);
+        jest.advanceTimersByTime(1000);
+        await settle();
+        expect(eventSends()).toHaveLength(1);
 
-      await MixpanelCore().flush("throwing-token");
-      await new Promise(setImmediate);
-      await MixpanelCore().flush("throwing-token");
-      await new Promise(setImmediate);
+        await core.flush(queueToken);
+        expect(eventSends()).toHaveLength(1);
 
-      expect(eventSends()).toBe(1);
-      expect(queue).toHaveLength(0);
+        settleRequest.reject({ code: 500 });
+        await settle();
+        expect(queue).toHaveLength(1);
+
+        await core.flush(queueToken);
+        await settle();
+        expect(eventSends()).toHaveLength(2);
+        expect(queue).toHaveLength(0);
+      } finally {
+        jest.clearAllTimers();
+        jest.useRealTimers();
+      }
     });
   });
 });

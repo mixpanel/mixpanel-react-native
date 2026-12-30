@@ -7,6 +7,10 @@ export class MixpanelHttpError extends Error {
   }
 }
 
+// RN's fetch has no default timeout, so abort an attempt that takes longer
+// than this. The abort is retried like any other network error.
+const REQUEST_TIMEOUT_MS = 60000;
+
 export const MixpanelNetwork = (() => {
   const sendRequest = async ({
     token,
@@ -41,39 +45,48 @@ export const MixpanelNetwork = (() => {
             body: `data=${encodeURIComponent(JSON.stringify(data))}`,
           };
 
-      const response = await fetch(url, fetchOptions);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, {
+          ...fetchOptions,
+          signal: controller.signal,
+        });
 
-      // Handle GET requests differently - they return the data directly
-      if (isGetRequest) {
-        if (response.status === 200) {
-          const responseData = await response.json();
-          MixpanelLogger.log(token, `GET request successful: ${endpoint}`);
-          return responseData;
+        // Handle GET requests differently - they return the data directly
+        if (isGetRequest) {
+          if (response.status === 200) {
+            const responseData = await response.json();
+            MixpanelLogger.log(token, `GET request successful: ${endpoint}`);
+            return responseData;
+          } else {
+            throw new MixpanelHttpError(
+              `HTTP error! status: ${response.status}`,
+              response.status
+            );
+          }
         } else {
-          throw new MixpanelHttpError(
-            `HTTP error! status: ${response.status}`,
-            response.status
-          );
-        }
-      } else {
-        // Handle POST requests (existing logic)
-        const responseBody = await response.json();
-        if (response.status !== 200) {
-          throw new MixpanelHttpError(
-            `HTTP error! status: ${response.status}`,
-            response.status
-          );
-        }
+          // Handle POST requests (existing logic)
+          const responseBody = await response.json();
+          if (response.status !== 200) {
+            throw new MixpanelHttpError(
+              `HTTP error! status: ${response.status}`,
+              response.status
+            );
+          }
 
-        const message =
-          responseBody === 0
-            ? `${url} api rejected some items`
-            : `Mixpanel batch sent successfully, endpoint: ${endpoint}, data: ${JSON.stringify(
-                data
-              )}`;
+          const message =
+            responseBody === 0
+              ? `${url} api rejected some items`
+              : `Mixpanel batch sent successfully, endpoint: ${endpoint}, data: ${JSON.stringify(
+                  data
+                )}`;
 
-        MixpanelLogger.log(token, message);
-        return responseBody;
+          MixpanelLogger.log(token, message);
+          return responseBody;
+        }
+      } finally {
+        clearTimeout(timeoutId);
       }
     } catch (error) {
       // Determine if this is a GET or POST request

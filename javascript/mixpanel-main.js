@@ -21,7 +21,7 @@ export default class MixpanelMain {
     trackAutomaticEvents = false,
     optOutTrackingDefault = false,
     superProperties = null,
-    serverURL = "https://api.mixpanel.com",
+    serverURL,
     useGzipCompression = false,
     featureFlagsOptions = {}
   ) {
@@ -32,6 +32,14 @@ export default class MixpanelMain {
     this.featureFlagsEnabled = featureFlagsOptions.enabled || false;
     this.featureFlagsContext = featureFlagsOptions.context || {};
 
+    // Only apply a serverURL the caller passed, so one set earlier with
+    // setServerURL() is kept (getServerURL() falls back to the US host). Set it
+    // before the first await so a setServerURL() call made right after an
+    // un-awaited init() is not overwritten, and so opted-out users keep it too.
+    if (serverURL) {
+      this.setServerURL(token, serverURL);
+    }
+
     await this.mixpanelPersistent.initializationCompletePromise(token);
     if (optOutTrackingDefault) {
       await this.optOutTracking(token);
@@ -40,7 +48,6 @@ export default class MixpanelMain {
       await this._setOptedOutTrackingFlag(token, false);
     }
 
-    this.setServerURL(token, serverURL);
     await this.registerSuperProperties(token, {
       ...superProperties,
     });

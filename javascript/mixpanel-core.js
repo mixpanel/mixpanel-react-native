@@ -6,6 +6,13 @@ import { MixpanelConfig } from "./mixpanel-config";
 import { MixpanelPersistent } from "./mixpanel-persistent";
 import { MixpanelLogger } from "./mixpanel-logger";
 
+// Queues are shared per token, so only one flush per token and endpoint can
+// send at a time, across all instances.
+const flushingQueues = new Set();
+
+// How long a flush waits for the queue's storage write after sending.
+const STORAGE_WRITE_TIMEOUT_MS = 5000;
+
 export const MixpanelCore = (storage) => {
   const mixpanelPersistent = MixpanelPersistent.getInstance(storage);
   const config = MixpanelConfig.getInstance();
@@ -101,6 +108,15 @@ export const MixpanelCore = (storage) => {
   };
 
   const processQueue = async (token, type) => {
+    const flushKey = `${token}|${type}`;
+    if (flushingQueues.has(flushKey)) {
+      MixpanelLogger.log(
+        token,
+        `Queue for endpoint ${type} is already being flushed. Skipping.`
+      );
+      return;
+    }
+    flushingQueues.add(flushKey);
     MixpanelLogger.log(token, `Processing queue for endpoint: ${type}`);
     const processBatch = async () => {
       const queue = MixpanelQueueManager.getQueue(token, type);
@@ -121,20 +137,40 @@ export const MixpanelCore = (storage) => {
             useIPAddressForGeoLocation:
               config.getUseIpAddressForGeolocation(token),
           });
-          await MixpanelQueueManager.spliceQueue(token, type, 0, batch.length);
+          await removeFromQueue(token, type, batch.length);
           // Process the next batch if there are more events in the queue
           const queue = MixpanelQueueManager.getQueue(token, type);
           if (queue.length > 0) {
-            setTimeout(processBatch, 0);
+            return nextTick(processBatch);
           }
         } catch (error) {
-          handleBatchError(token, error, type, processBatch);
+          return handleBatchError(token, error, type, processBatch);
         }
       }
     };
 
-    processBatch();
+    // Release the flush once draining stops: queue empty, a non-400 error,
+    // or an exception.
+    processBatch().finally(() => flushingQueues.delete(flushKey));
   };
+
+  // Removes sent records from the queue. The in-memory queue changes right
+  // away; only the storage write is awaited, and not forever, so a write that
+  // never settles can't hold the flush for this endpoint until restart.
+  const removeFromQueue = (token, type, count) => {
+    let timeoutId;
+    const timeout = new Promise((resolve) => {
+      timeoutId = setTimeout(resolve, STORAGE_WRITE_TIMEOUT_MS);
+    });
+    return Promise.race([
+      MixpanelQueueManager.spliceQueue(token, type, 0, count),
+      timeout,
+    ]).finally(() => clearTimeout(timeoutId));
+  };
+
+  // Runs callback on the next tick and settles when it does.
+  const nextTick = (callback) =>
+    new Promise((resolve) => setTimeout(resolve, 0)).then(callback);
 
   const handleBatchError = (token, error, type, callback) => {
     if (error.code === 400) {
@@ -143,9 +179,7 @@ export const MixpanelCore = (storage) => {
         `Bad request received due to corrupted data within the batch. The corrupted data is now being removed from the queue...`
       );
       // Remove the corrupted data from the queue, to avoid the data loss, only remove one event at a time
-      MixpanelQueueManager.spliceQueue(token, type, 0, 1).then(() => {
-        setTimeout(callback, 0);
-      });
+      return removeFromQueue(token, type, 1).then(() => nextTick(callback));
     } else {
       MixpanelLogger.error(
         token,

@@ -7,6 +7,13 @@ export class MixpanelHttpError extends Error {
   }
 }
 
+// RN's fetch has no default timeout. Abort a request that hasn't settled after
+// this long, so a stalled request can't hold the flush forever. The limit
+// covers the whole request, upload included, so it's long enough for a full
+// batch on a slow connection. A timed-out request isn't retried here, since
+// the server may already have the batch; the next flush sends it again.
+const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+
 export const MixpanelNetwork = (() => {
   const sendRequest = async ({
     token,
@@ -41,39 +48,48 @@ export const MixpanelNetwork = (() => {
             body: `data=${encodeURIComponent(JSON.stringify(data))}`,
           };
 
-      const response = await fetch(url, fetchOptions);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(url, {
+          ...fetchOptions,
+          signal: controller.signal,
+        });
 
-      // Handle GET requests differently - they return the data directly
-      if (isGetRequest) {
-        if (response.status === 200) {
-          const responseData = await response.json();
-          MixpanelLogger.log(token, `GET request successful: ${endpoint}`);
-          return responseData;
+        // Handle GET requests differently - they return the data directly
+        if (isGetRequest) {
+          if (response.status === 200) {
+            const responseData = await response.json();
+            MixpanelLogger.log(token, `GET request successful: ${endpoint}`);
+            return responseData;
+          } else {
+            throw new MixpanelHttpError(
+              `HTTP error! status: ${response.status}`,
+              response.status
+            );
+          }
         } else {
-          throw new MixpanelHttpError(
-            `HTTP error! status: ${response.status}`,
-            response.status
-          );
-        }
-      } else {
-        // Handle POST requests (existing logic)
-        const responseBody = await response.json();
-        if (response.status !== 200) {
-          throw new MixpanelHttpError(
-            `HTTP error! status: ${response.status}`,
-            response.status
-          );
-        }
+          // Handle POST requests (existing logic)
+          const responseBody = await response.json();
+          if (response.status !== 200) {
+            throw new MixpanelHttpError(
+              `HTTP error! status: ${response.status}`,
+              response.status
+            );
+          }
 
-        const message =
-          responseBody === 0
-            ? `${url} api rejected some items`
-            : `Mixpanel batch sent successfully, endpoint: ${endpoint}, data: ${JSON.stringify(
-                data
-              )}`;
+          const message =
+            responseBody === 0
+              ? `${url} api rejected some items`
+              : `Mixpanel batch sent successfully, endpoint: ${endpoint}, data: ${JSON.stringify(
+                  data
+                )}`;
 
-        MixpanelLogger.log(token, message);
-        return responseBody;
+          MixpanelLogger.log(token, message);
+          return responseBody;
+        }
+      } finally {
+        clearTimeout(timeoutId);
       }
     } catch (error) {
       // Determine if this is a GET or POST request
@@ -83,6 +99,14 @@ export const MixpanelNetwork = (() => {
       if (isGetRequest && error.code >= 400 && error.code < 500) {
         MixpanelLogger.log(token, `GET request failed with status ${error.code}, not retrying`);
         throw error;
+      }
+
+      if (error.name === "AbortError") {
+        MixpanelLogger.warn(
+          token,
+          `API request to ${url} timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds. Not retrying.`
+        );
+        throw new MixpanelHttpError("Request timed out", error.code);
       }
 
       // For POST requests or non-client errors, handle retries

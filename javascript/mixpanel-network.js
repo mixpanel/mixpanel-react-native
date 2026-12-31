@@ -7,9 +7,12 @@ export class MixpanelHttpError extends Error {
   }
 }
 
-// RN's fetch has no default timeout, so abort an attempt that takes longer
-// than this. The abort is retried like any other network error.
-const REQUEST_TIMEOUT_MS = 60000;
+// RN's fetch has no default timeout. Abort a request that hasn't settled after
+// this long, so a stalled request can't hold the flush forever. The limit
+// covers the whole request, upload included, so it's long enough for a full
+// batch on a slow connection. A timed-out request isn't retried here, since
+// the server may already have the batch; the next flush sends it again.
+const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 
 export const MixpanelNetwork = (() => {
   const sendRequest = async ({
@@ -96,6 +99,14 @@ export const MixpanelNetwork = (() => {
       if (isGetRequest && error.code >= 400 && error.code < 500) {
         MixpanelLogger.log(token, `GET request failed with status ${error.code}, not retrying`);
         throw error;
+      }
+
+      if (error.name === "AbortError") {
+        MixpanelLogger.warn(
+          token,
+          `API request to ${url} timed out after ${REQUEST_TIMEOUT_MS / 1000} seconds. Not retrying.`
+        );
+        throw new MixpanelHttpError("Request timed out", error.code);
       }
 
       // For POST requests or non-client errors, handle retries

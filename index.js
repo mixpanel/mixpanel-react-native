@@ -189,7 +189,7 @@ export class Mixpanel {
   async init(
     optOutTrackingDefault = DEFAULT_OPT_OUT,
     superProperties = {},
-    serverURL = "https://api.mixpanel.com",
+    serverURL,
     useGzipCompression = false,
     featureFlagsOptions = {},
     autocaptureOptions = null
@@ -214,7 +214,11 @@ export class Mixpanel {
       this.trackAutomaticEvents,
       optOutTrackingDefault,
       {...Helper.getMetaData(), ...superProperties},
-      serverURL,
+      // JavaScript mode only applies a serverURL the caller passed, so one set
+      // earlier with setServerURL() is kept. Native mode needs a value.
+      this.mixpanelImpl === MixpanelReactNative
+        ? serverURL ?? "https://api.mixpanel.com"
+        : serverURL,
       useGzipCompression,
       featureFlagsOptions,
       resolvedAutocaptureOptions
